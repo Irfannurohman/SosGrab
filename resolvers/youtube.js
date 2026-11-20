@@ -155,7 +155,19 @@ async function resolve(url) {
 
   // 2) cobalt publik
   try {
-    const v = await cobalt.pickUrl(url);
+    // video: 2 percobaan (server kadang menolak/penuh di percobaan pertama)
+    let v = null;
+    let lastMsg = '';
+    for (let i = 0; i < 2 && !v; i++) {
+      try {
+        v = await cobalt.pickUrl(url);
+      } catch (e) {
+        lastMsg = e.message;
+        if (i === 0) await new Promise((r) => setTimeout(r, 900));
+      }
+    }
+    if (!v) throw new Error(lastMsg || 'cobalt gagal');
+
     const downloads = [{ label: 'Video · kualitas terbaik', quality: 'MP4', ext: 'mp4', url: v.url }];
 
     // audio: 2 percobaan (server kadang menolak di percobaan pertama)

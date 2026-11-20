@@ -48,7 +48,38 @@ app.get('/api/resolve/:platform', async (req, res) => {
 });
 
 // Host privat dilarang lewat proxy (anti-SSRF)
-const PRIVATE_HOST = /^(localhost$|127\.|0\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$|\[?fe80)/i;
+const dns = require('dns').promises;
+const net = require('net');
+
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const low = ip.toLowerCase();
+    if (low === '::' || low === '::1') return true;
+    if (/^f[cd]/.test(low)) return true; // ULA fc00::/7
+    if (/^fe[89ab]/.test(low)) return true; // link-local fe80::/10
+    if (low.startsWith('::ffff:')) return isPrivateIp(low.slice(7)); // IPv4-mapped
+    return false;
+  }
+  return true; // format tak dikenal → anggap privat
+}
+
+// Validasi DNS: SEMUA alamat hasil resolve harus publik (cegah DNS rebinding)
+async function assertPublicHost(hostname) {
+  const looked = await dns.lookup(hostname, { all: true, verbatim: true });
+  if (!looked.length) throw new Error('host tidak ditemukan');
+  for (const a of looked) {
+    if (isPrivateIp(a.address)) throw new Error('host privat: ' + a.address);
+  }
+}
 
 // Proxy unduhan: memaksa browser menyimpan file (Content-Disposition: attachment)
 app.get('/api/download', async (req, res) => {
@@ -59,19 +90,42 @@ app.get('/api/download', async (req, res) => {
   } catch {
     return res.status(400).json({ ok: false, error: 'URL tidak valid' });
   }
-  if (!/^https?:$/.test(parsed.protocol) || PRIVATE_HOST.test(parsed.hostname)) {
+  if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) {
+    return res.status(403).json({ ok: false, error: 'URL tidak diizinkan' });
+  }
+  if (net.isIP(parsed.hostname) && isPrivateIp(parsed.hostname)) {
     return res.status(403).json({ ok: false, error: 'URL tidak diizinkan' });
   }
 
   try {
-    const upstream = await fetch(target, {
-      headers: {
-        'User-Agent': DEFAULT_UA,
-        Referer: parsed.origin,
-        ...(req.headers.range ? { Range: req.headers.range } : {}),
-      },
-      redirect: 'follow',
-    });
+    // resolve DNS + validasi tiap hop redirect secara manual (anti-SSRF via redirect)
+    if (!net.isIP(parsed.hostname)) await assertPublicHost(parsed.hostname);
+    let current = parsed;
+    let upstream = null;
+    for (let hop = 0; hop < 6; hop++) {
+      if (!net.isIP(current.hostname)) await assertPublicHost(current.hostname);
+      upstream = await fetch(current, { redirect: 'manual', headers: { 'User-Agent': DEFAULT_UA, Referer: current.origin } });
+      if ([301, 302, 303, 307, 308].includes(upstream.status) && upstream.headers.get('location')) {
+        const next = new URL(upstream.headers.get('location'), current);
+        if (!/^https?:$/.test(next.protocol)) {
+          return res.status(403).json({ ok: false, error: 'Redirect tidak diizinkan' });
+        }
+        if (upstream.body) upstream.body.cancel().catch(() => {});
+        current = next;
+        continue;
+      }
+      break;
+    }
+    if (!upstream) return res.status(502).json({ ok: false, error: 'Tidak bisa mengikuti redirect' });
+
+    // Range header diteruskan ke hop terakhir
+    if (req.headers.range && upstream.status === 200) {
+      try { await upstream.body.cancel(); } catch { /* abaikan */ }
+      upstream = await fetch(current, {
+        redirect: 'manual',
+        headers: { 'User-Agent': DEFAULT_UA, Referer: current.origin, Range: req.headers.range },
+      });
+    }
 
     if (!upstream.ok && upstream.status !== 206) {
       return res.status(502).json({ ok: false, error: 'Server sumber menolak (HTTP ' + upstream.status + ')' });

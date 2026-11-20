@@ -74,11 +74,61 @@ function extractFromHtml(html) {
   return out;
 }
 
+/**
+ * Ambil URL video pertama yang valid dari HTML hasil render jina.
+ * JSON di HTML ter-escape: \"video_versions\":[{\"type\":101,\"url\":\"https:\\/\\/...\"
+ */
+function extractVideoFromJinaHtml(html, shortcode) {
+  // anchor: data post target (\"code\":\"<shortcode>\") bila ada
+  let anchor = -1;
+  try {
+    anchor = html.search(new RegExp('code\\\\?":\\\\?"' + shortcode));
+  } catch {
+    anchor = -1;
+  }
+  let idx = anchor !== -1 ? html.indexOf('video_versions', anchor) : -1;
+  if (idx === -1) idx = html.indexOf('video_versions');
+
+  while (idx !== -1) {
+    const seg = html.slice(idx, idx + 4000);
+    const um = seg.match(/url\\?"?:\\?"(https:[^"]+?)\\?"/);
+    if (um) {
+      const video = decodeEscaped(um[1]);
+      if (video.startsWith('http')) return video;
+    }
+    idx = html.indexOf('video_versions', idx + 1);
+  }
+  return null;
+}
+
+/**
+ * Fallback video lewat r.jina.ai mode HTML (me-render halaman penuh).
+ * DOM hasil render memuat JSON `video_versions` berisi URL .mp4 CDN.
+ */
+async function viaJina(url, shortcode) {
+  const headers = { 'x-respond-with': 'html' };
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await fetchWithTimeout('https://r.jina.ai/' + url, { headers }, 55000);
+      if (r.ok) {
+        const html = await r.text();
+        const video = extractVideoFromJinaHtml(html, shortcode);
+        if (video) return { video };
+      }
+    } catch {
+      /* ulang */
+    }
+    if (i === 0) await new Promise((res) => setTimeout(res, 1500));
+  }
+  return null;
+}
+
 async function resolve(url) {
   if (!isHttp(url)) throw new Error('URL tidak valid.');
   if (!isThreadsUrl(url)) throw new Error('Ini bukan link Threads. Pilih platform yang benar.');
   const path = extractPostPath(url);
   if (!path) throw new Error('Format link Threads tidak dikenali. Gunakan link post (@user/post/…).');
+  const shortcode = path.split('/').pop().split('?')[0];
 
   const base = 'https://www.threads.com' + path;
   const attempts = [
@@ -99,6 +149,18 @@ async function resolve(url) {
       }
     } catch {
       /* percobaan berikutnya */
+    }
+  }
+
+  // Video tidak ditemukan di HTML → coba r.jina.ai (me-render halaman, memuat URL .mp4)
+  if (!found || !found.video) {
+    const j = await viaJina(url, shortcode);
+    if (j && j.video) {
+      found = {
+        video: j.video,
+        image: (found && found.image) || '',
+        title: (found && found.title) || '',
+      };
     }
   }
 
