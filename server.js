@@ -50,6 +50,7 @@ app.get('/api/resolve/:platform', async (req, res) => {
 // Host privat dilarang lewat proxy (anti-SSRF)
 const dns = require('dns').promises;
 const net = require('net');
+const { Agent } = require('undici');
 
 function isPrivateIp(ip) {
   if (net.isIPv4(ip)) {
@@ -73,12 +74,26 @@ function isPrivateIp(ip) {
 }
 
 // Validasi DNS: SEMUA alamat hasil resolve harus publik (cegah DNS rebinding)
-async function assertPublicHost(hostname) {
+// dan kembalikan alamatnya untuk di-pin ke fetch (anti TOCTOU).
+async function resolvePublicHost(hostname) {
   const looked = await dns.lookup(hostname, { all: true, verbatim: true });
   if (!looked.length) throw new Error('host tidak ditemukan');
   for (const a of looked) {
     if (isPrivateIp(a.address)) throw new Error('host privat: ' + a.address);
   }
+  return looked;
+}
+
+// Dispatcher yang MEMAKSA koneksi hanya ke alamat yang sudah divalidasi.
+// IPv4 diprioritaskan (beberapa CDN bertindak lain lewat IPv6 untuk request tanpa cookie).
+function pinnedAgent(addresses) {
+  const v4 = addresses.filter((a) => a.family === 4);
+  const list = v4.length ? v4 : addresses;
+  return new Agent({
+    connect: {
+      lookup: (h, opt, cb) => cb(null, list.map((a) => ({ address: a.address, family: a.family }))),
+    },
+  });
 }
 
 // Proxy unduhan: memaksa browser menyimpan file (Content-Disposition: attachment)
@@ -98,13 +113,20 @@ app.get('/api/download', async (req, res) => {
   }
 
   try {
-    // resolve DNS + validasi tiap hop redirect secara manual (anti-SSRF via redirect)
-    if (!net.isIP(parsed.hostname)) await assertPublicHost(parsed.hostname);
+    // resolve DNS + validasi tiap hop redirect secara manual (anti-SSRF via redirect),
+    // lalu PIN alamat IP hasil validasi ke fetch (anti DNS-rebinding TOCTOU)
     let current = parsed;
     let upstream = null;
+    let addrs = null;
     for (let hop = 0; hop < 6; hop++) {
-      if (!net.isIP(current.hostname)) await assertPublicHost(current.hostname);
-      upstream = await fetch(current, { redirect: 'manual', headers: { 'User-Agent': DEFAULT_UA, Referer: current.origin } });
+      addrs = net.isIP(current.hostname)
+        ? [{ address: current.hostname, family: net.isIPv4(current.hostname) ? 4 : 6 }]
+        : await resolvePublicHost(current.hostname);
+      upstream = await fetch(current, {
+        redirect: 'manual',
+        headers: { 'User-Agent': DEFAULT_UA, Referer: current.origin },
+        dispatcher: pinnedAgent(addrs),
+      });
       if ([301, 302, 303, 307, 308].includes(upstream.status) && upstream.headers.get('location')) {
         const next = new URL(upstream.headers.get('location'), current);
         if (!/^https?:$/.test(next.protocol)) {
@@ -118,12 +140,13 @@ app.get('/api/download', async (req, res) => {
     }
     if (!upstream) return res.status(502).json({ ok: false, error: 'Tidak bisa mengikuti redirect' });
 
-    // Range header diteruskan ke hop terakhir
+    // Range header diteruskan ke hop terakhir (tetap dengan alamat ter-pin)
     if (req.headers.range && upstream.status === 200) {
       try { await upstream.body.cancel(); } catch { /* abaikan */ }
       upstream = await fetch(current, {
         redirect: 'manual',
         headers: { 'User-Agent': DEFAULT_UA, Referer: current.origin, Range: req.headers.range },
+        dispatcher: pinnedAgent(addrs),
       });
     }
 

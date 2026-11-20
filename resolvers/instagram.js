@@ -2,6 +2,7 @@
 
 const { fetchWithTimeout, isHttp } = require('./util');
 const cobalt = require('./cobalt');
+const jina = require('./jina');
 
 const meta = {
   name: 'Instagram',
@@ -122,6 +123,35 @@ async function resolve(url) {
         },
       ],
       source: 'endpoint media Instagram',
+    };
+  }
+
+  // 2b) Fallback render via r.jina.ai — endpoint /media/ Instagram kini sering login-wall
+  const j = await jina.fetchJinaMedia(url, shortcode, { attempts: 1, timeoutMs: 45000 });
+  if (j && j.video) {
+    const downloads = [{ label: 'Video (kualitas sumber)', quality: 'MP4', ext: 'mp4', url: j.video }];
+    if (j.image) downloads.push({ label: 'Thumbnail (JPG)', quality: 'JPG', ext: 'jpg', url: j.image });
+    return {
+      kind: 'video',
+      title: j.title || 'Video Instagram',
+      thumbnail: j.image || '',
+      duration: 0,
+      author: { name: '', handle: '', avatar: '' },
+      stats: {},
+      downloads,
+      source: 'render jina',
+    };
+  }
+  if (j && j.image) {
+    return {
+      kind: 'photo',
+      title: 'Post Foto Instagram',
+      thumbnail: j.image,
+      duration: 0,
+      author: { name: '', handle: '', avatar: '' },
+      stats: {},
+      downloads: [{ label: 'Foto (kualitas asli)', quality: 'JPG', ext: 'jpg', url: j.image }],
+      source: 'render jina',
     };
   }
 
