@@ -2,6 +2,7 @@
 
 const { execFile } = require('child_process');
 const { fetchWithTimeout, isHttp } = require('./util');
+const budget = require('./budget');
 const cobalt = require('./cobalt');
 
 const meta = {
@@ -57,7 +58,7 @@ async function oembed(videoUrl) {
     const r = await fetchWithTimeout(
       'https://www.youtube.com/oembed?url=' + encodeURIComponent(videoUrl) + '&format=json',
       {},
-      15000
+      8000
     );
     if (!r.ok) return null;
     return await r.json();
@@ -144,51 +145,38 @@ async function resolve(url) {
   // Metadata untuk UI (oEmbed selalu tersedia)
   const om = await oembed(url);
 
-  // 1) yt-dlp bila ada — paling andal
-  if (await hasBinary('yt-dlp')) {
-    try {
-      return decorate(await viaYtDlp(url), om);
-    } catch {
-      /* jatuh ke cobalt */
-    }
-  }
-
-  // 2) cobalt publik
-  try {
-    // video: 2 percobaan (server kadang menolak/penuh di percobaan pertama)
-    let v = null;
-    let lastMsg = '';
-    for (let i = 0; i < 2 && !v; i++) {
+  return budget.run(45000, async () => {
+    // 1) yt-dlp bila ada — paling andal
+    if (await hasBinary('yt-dlp')) {
       try {
-        v = await cobalt.pickUrl(url);
-      } catch (e) {
-        lastMsg = e.message;
-        if (i === 0) await new Promise((r) => setTimeout(r, 900));
-      }
-    }
-    if (!v) throw new Error(lastMsg || 'cobalt gagal');
-
-    const downloads = [{ label: 'Video · kualitas terbaik', quality: 'MP4', ext: 'mp4', url: v.url }];
-
-    // audio: 2 percobaan (server kadang menolak di percobaan pertama)
-    let audio = null;
-    for (let i = 0; i < 2 && !audio; i++) {
-      try {
-        audio = await cobalt.pickUrl(url, { audioOnly: true });
+        return decorate(await viaYtDlp(url), om);
       } catch {
-        if (i === 0) await new Promise((r) => setTimeout(r, 900));
+        /* jatuh ke cobalt */
       }
     }
-    if (audio) downloads.push({ label: 'Audio saja (MP3)', quality: 'Audio', ext: 'mp3', url: audio.url });
 
-    return decorate({ title: 'Video YouTube', downloads, source: v.source }, om);
-  } catch (err) {
-    throw new Error(
-      'Unduhan YouTube sedang tidak tersedia (' +
-        err.message +
-        '). Solusi paling andal: pasang yt-dlp di PC ini — lihat README.md.'
-    );
-  }
+    // 2) cobalt publik — pool sudah menangani retry antar instance
+    try {
+      const v = await cobalt.pickUrl(url);
+      const downloads = [{ label: 'Video · kualitas terbaik', quality: 'MP4', ext: 'mp4', url: v.url }];
+
+      // audio: sekali percobaan; bila instance-nya sehat biasanya langsung dapat
+      try {
+        const a = await cobalt.pickUrl(url, { audioOnly: true });
+        downloads.push({ label: 'Audio saja (MP3)', quality: 'Audio', ext: 'mp3', url: a.url });
+      } catch {
+        /* audio opsional */
+      }
+
+      return decorate({ title: 'Video YouTube', downloads, source: v.source }, om);
+    } catch (err) {
+      throw new Error(
+        'Unduhan YouTube sedang tidak tersedia (' +
+          err.message +
+          '). Coba sekali lagi — kalau tetap gagal, solusi paling andal: pasang yt-dlp di PC ini (lihat README.md).'
+      );
+    }
+  });
 }
 
 function decorate(r, om) {

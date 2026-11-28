@@ -6,6 +6,7 @@ const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 
 const { DEFAULT_UA } = require('./resolvers/util');
+const budget = require('./resolvers/budget');
 const tiktok = require('./resolvers/tiktok');
 const youtube = require('./resolvers/youtube');
 const facebook = require('./resolvers/facebook');
@@ -17,9 +18,28 @@ const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
 
 app.disable('x-powered-by');
-app.use(express.static(path.join(__dirname, 'public')));
+// JS/CSS/HTML selalu divalidasi ulang (ETag → 304) supaya pengunjung tidak pernah
+// memakai frontend lama setelah ada deploy baru. Ikon/berkas media tetap di-cache.
+app.use(
+  express.static(path.join(__dirname, 'public'), {
+    setHeaders: (res, filePath) => {
+      const ext = path.extname(filePath);
+      if (['.html', '.js', '.css', '.json', '.svg'].includes(ext)) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  })
+);
 
 const RESOLVERS = { tiktok, youtube, facebook, instagram, threads };
+
+// Identitas build: commit SHA saat deploy di Vercel, waktu mulai saat dijalankan lokal.
+const BUILD_ID =
+  (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'dev-' + Date.now().toString(36);
+
+app.get('/api/version', (req, res) => {
+  res.json({ ok: true, version: BUILD_ID });
+});
 
 app.get('/api/platforms', (req, res) => {
   res.json({
@@ -40,11 +60,46 @@ app.get('/api/resolve/:platform', async (req, res) => {
   if (!url) return res.status(400).json({ ok: false, error: 'URL masih kosong. Tempel tautan dulu ya.' });
 
   try {
-    const result = await RESOLVERS[platform].resolve(url);
+    const result = await budget.run(45000, () => RESOLVERS[platform].resolve(url));
     res.json({ ok: true, platform, ...result });
   } catch (err) {
+    if (err.code === 'BUDGET_EXHAUSTED') {
+      return res.status(504).json({
+        ok: false,
+        error: 'Waktu proses habis (45 dtk). Server sumber lambat — coba sekali lagi, biasanya berhasil.',
+      });
+    }
     res.status(422).json({ ok: false, error: err.message || 'Gagal memproses link.' });
   }
+});
+
+// Kesehatan layanan. ?probe=1 → coba resolve tiap platform (butuh ~10-45 dtk).
+app.get('/api/health', async (req, res) => {
+  const out = { ok: true, uptime: Math.round(process.uptime()), platforms: Object.keys(RESOLVERS) };
+  if (req.query.probe === '1') {
+    const SAMPLES = {
+      tiktok: 'https://www.tiktok.com/@tiktok/video/7106594312292453675',
+      youtube: 'https://youtu.be/dQw4w9WgXcQ',
+      facebook: 'https://www.facebook.com/watch/?v=2691010191115440',
+      instagram: 'https://www.instagram.com/p/BsOGulcndj-/',
+      threads: 'https://www.threads.com/@mattnavarra/post/Db3kxs2Cqcl',
+    };
+    const probed = await Promise.allSettled(
+      Object.entries(SAMPLES).map(([p, u]) =>
+        budget.run(25000, () => RESOLVERS[p].resolve(u)).then((r) => ({
+          platform: p,
+          ok: true,
+          kind: r.kind,
+          downloads: (r.downloads || []).length,
+          source: r.source || '',
+        }))
+      )
+    );
+    out.probe = probed.map((r, i) =>
+      r.status === 'fulfilled' ? r.value : { platform: Object.keys(SAMPLES)[i], ok: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 140) }
+    );
+  }
+  res.json(out);
 });
 
 // Host privat dilarang lewat proxy (anti-SSRF)
@@ -183,7 +238,7 @@ app.use('/api', (req, res) => res.status(404).json({ ok: false, error: 'Endpoint
 if (require.main === module) {
   app.listen(PORT, HOST, () => {
     console.log('');
-    console.log('  SosGrab siap dipakai!');
+    console.log('  DOWNLOADER siap dipakai!');
     console.log('  Buka di browser: http://localhost:' + PORT);
     console.log('');
   });

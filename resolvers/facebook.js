@@ -1,6 +1,7 @@
 'use strict';
 
 const { fetchWithTimeout, decodeEscaped, isHttp } = require('./util');
+const budget = require('./budget');
 const cobalt = require('./cobalt');
 
 const meta = {
@@ -16,7 +17,8 @@ const BASIC_UA =
 function isFacebookUrl(url) {
   try {
     const h = new URL(url).hostname.toLowerCase();
-    return h.endsWith('facebook.com') || h === 'fb.watch' || h.endsWith('fb.watch') || h === 'fb.me';
+    const ends = (d) => h === d || h.endsWith('.' + d);
+    return ends('facebook.com') || h === 'fb.watch' || h === 'fb.me';
   } catch {
     return false;
   }
@@ -94,83 +96,85 @@ async function resolve(url) {
   if (!isHttp(url)) throw new Error('URL tidak valid.');
   if (!isFacebookUrl(url)) throw new Error('Ini bukan link Facebook. Pilih platform yang benar.');
 
-  // 1) Ambil halaman (ikutkan redirect untuk fb.watch / share link)
-  let html = '';
-  let finalUrl = url;
-  let metaTags = {};
-  try {
-    const r = await fetchWithTimeout(
-      url,
-      { headers: { 'User-Agent': MOBILE_UA, 'Accept-Language': 'en-US,en;q=0.9' }, redirect: 'follow' },
-      30000
-    );
-    finalUrl = r.url || url;
-    html = await r.text();
-    metaTags = extractMeta(html);
-  } catch {
-    /* lanjut ke fallback cobalt */
-  }
-
-  let found = extract(html);
-
-  // 2) Coba mbasic (halaman versi ringan sering membocorkan playable_url)
-  if (!found.hd && !found.sd) {
+  return budget.run(45000, async () => {
+    // 1) Ambil halaman (ikutkan redirect untuk fb.watch / share link)
+    let html = '';
+    let finalUrl = url;
+    let metaTags = {};
     try {
-      const u = new URL(finalUrl);
-      const mb = 'https://mbasic.facebook.com' + u.pathname + (u.search || '');
-      const r2 = await fetchWithTimeout(
-        mb,
-        { headers: { 'User-Agent': BASIC_UA, 'Accept-Language': 'en-US,en;q=0.9' }, redirect: 'follow' },
-        30000
+      const r = await fetchWithTimeout(
+        url,
+        { headers: { 'User-Agent': MOBILE_UA, 'Accept-Language': 'en-US,en;q=0.9' }, redirect: 'follow' },
+        15000
       );
-      const html2 = await r2.text();
-      const found2 = extract(html2);
-      found = { hd: found.hd || found2.hd, sd: found.sd || found2.sd };
-      if (!metaTags.title) Object.assign(metaTags, extractMeta(html2));
+      finalUrl = r.url || url;
+      html = await r.text();
+      metaTags = extractMeta(html);
     } catch {
-      /* abaikan */
+      /* lanjut ke fallback cobalt */
     }
-  }
 
-  if (found.hd || found.sd) {
-    const downloads = [];
-    if (found.hd) downloads.push({ label: 'Video HD', quality: 'HD', ext: 'mp4', url: found.hd });
-    if (found.sd) downloads.push({ label: 'Video SD', quality: 'SD', ext: 'mp4', url: found.sd });
-    // audio terpisah, best-effort lewat server cobalt
-    try {
-      const a = await cobalt.pickUrl(url, { audioOnly: true });
-      downloads.push({ label: 'Audio saja (MP3)', quality: 'Audio', ext: 'mp3', url: a.url });
-    } catch {
-      /* audio opsional */
-    }
-    return toResult(downloads, metaTags, 'halaman Facebook');
-  }
+    let found = extract(html);
 
-  // 3) Facebook sering menutup halaman dengan login-wall → fallback cobalt (video)
-  try {
-    const v = await cobalt.pickUrl(url);
-    const downloads = [{ label: 'Video · kualitas terbaik', quality: 'MP4', ext: 'mp4', url: v.url }];
-    try {
-      const a = await cobalt.pickUrl(url, { audioOnly: true });
-      downloads.push({ label: 'Audio saja (MP3)', quality: 'Audio', ext: 'mp3', url: a.url });
-    } catch {
-      /* audio opsional */
+    // 2) Coba mbasic (halaman versi ringan sering membocorkan playable_url)
+    if (!found.hd && !found.sd) {
+      try {
+        const u = new URL(finalUrl);
+        const mb = 'https://mbasic.facebook.com' + u.pathname + (u.search || '');
+        const r2 = await fetchWithTimeout(
+          mb,
+          { headers: { 'User-Agent': BASIC_UA, 'Accept-Language': 'en-US,en;q=0.9' }, redirect: 'follow' },
+          15000
+        );
+        const html2 = await r2.text();
+        const found2 = extract(html2);
+        found = { hd: found.hd || found2.hd, sd: found.sd || found2.sd };
+        if (!metaTags.title) Object.assign(metaTags, extractMeta(html2));
+      } catch {
+        /* abaikan */
+      }
     }
-    return toResult(downloads, metaTags, v.source);
-  } catch {
-    // 4) Terakhir: bila ada og:image → tawarkan sebagai foto (best-effort)
-    if (metaTags.image) {
-      return toResult(
-        [{ label: 'Foto (kualitas preview)', quality: 'JPG', ext: 'jpg', url: metaTags.image }],
-        metaTags,
-        'halaman Facebook'
+
+    if (found.hd || found.sd) {
+      const downloads = [];
+      if (found.hd) downloads.push({ label: 'Video HD', quality: 'HD', ext: 'mp4', url: found.hd });
+      if (found.sd) downloads.push({ label: 'Video SD', quality: 'SD', ext: 'mp4', url: found.sd });
+      // audio terpisah, best-effort lewat server cobalt
+      try {
+        const a = await cobalt.pickUrl(url, { audioOnly: true });
+        downloads.push({ label: 'Audio saja (MP3)', quality: 'Audio', ext: 'mp3', url: a.url });
+      } catch {
+        /* audio opsional */
+      }
+      return toResult(downloads, metaTags, 'halaman Facebook');
+    }
+
+    // 3) Facebook sering menutup halaman dengan login-wall → fallback cobalt (video)
+    try {
+      const v = await cobalt.pickUrl(url);
+      const downloads = [{ label: 'Video · kualitas terbaik', quality: 'MP4', ext: 'mp4', url: v.url }];
+      try {
+        const a = await cobalt.pickUrl(url, { audioOnly: true });
+        downloads.push({ label: 'Audio saja (MP3)', quality: 'Audio', ext: 'mp3', url: a.url });
+      } catch {
+        /* audio opsional */
+      }
+      return toResult(downloads, metaTags, v.source);
+    } catch {
+      // 4) Terakhir: bila ada og:image → tawarkan sebagai foto (best-effort)
+      if (metaTags.image) {
+        return toResult(
+          [{ label: 'Foto (kualitas preview)', quality: 'JPG', ext: 'jpg', url: metaTags.image }],
+          metaTags,
+          'halaman Facebook'
+        );
+      }
+      throw new Error(
+        'Tautan video tidak ditemukan. Pastikan video bersifat PUBLIK (bukan privat/hanya-teman) dan link benar. ' +
+          'Video Facebook yang butuh login tidak bisa diunduh.'
       );
     }
-    throw new Error(
-      'Tautan video tidak ditemukan. Pastikan video bersifat PUBLIK (bukan privat/hanya-teman) dan link benar. ' +
-        'Video Facebook yang butuh login tidak bisa diunduh.'
-    );
-  }
+  });
 }
 
 module.exports = { meta, isFacebookUrl, resolve };

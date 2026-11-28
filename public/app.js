@@ -24,17 +24,8 @@ const SVG_DL =
 
 /* ---------- helper ---------- */
 
-function detectPlatform(url) {
-  try {
-    const h = new URL(url).hostname.toLowerCase();
-    if (h.endsWith('tiktok.com') || h.endsWith('douyin.com')) return 'tiktok';
-    if (h.endsWith('youtube.com') || h === 'youtu.be' || h.endsWith('youtube-nocookie.com')) return 'youtube';
-    if (h.endsWith('facebook.com') || h === 'fb.watch' || h === 'fb.me') return 'facebook';
-    if (h.endsWith('instagram.com') || h === 'instagr.am' || h.endsWith('instagr.am')) return 'instagram';
-    if (h === 'threads.net' || h.endsWith('threads.net') || h === 'threads.com' || h.endsWith('threads.com')) return 'threads';
-  } catch { /* bukan URL */ }
-  return null;
-}
+// deteksi platform memakai modul url.js (validasi host ketat)
+const detectPlatform = (url) => SosUrl.detectPlatform(url);
 
 /* ikon kecil bergaya garis (feather) untuk metadata hasil */
 const IC = {
@@ -192,25 +183,35 @@ form.addEventListener('submit', (e) => {
 
 async function submit() {
   if (busy) return;
-  const url = urlInput.value.trim();
+  const pasted = urlInput.value.trim();
   clearError();
 
-  if (!url) {
+  if (!pasted) {
     showError('Link-nya masih kosong. Tempel dulu ya.');
     urlInput.focus();
     return;
   }
 
-  let platform = selectedPlatform;
-  if (platform === 'auto') {
-    const d = detectPlatform(url);
-    if (!d) {
-      showError('Link tidak dikenali. Pakai link TikTok, YouTube, atau Facebook — atau pilih tab platform dulu.');
-      return;
-    }
-    platform = d;
+  // teks bagikan aplikasi: ambil URL pertama dari dalam teks
+  const url = SosUrl.extractUrl(pasted);
+  if (!url) {
+    showError('Tidak ada link di teks itu. Tempel link TikTok / YouTube / Facebook / Instagram / Threads ya.');
+    urlInput.focus();
+    return;
+  }
+  urlInput.value = url; // simpan link yang sudah bersih
+
+  // link yang dikenali selalu menang atas tab manual (tab manual hanya format)
+  const platform = SosUrl.pickPlatform(url, selectedPlatform);
+  if (!platform) {
+    showError('Link tidak dikenali. Pakai link TikTok, YouTube, Facebook, Instagram, atau Threads.');
+    return;
+  }
+  if (platform !== selectedPlatform) {
     selectTab(platform);
     detectHint.textContent = 'Link ' + platform + ' terdeteksi otomatis ✓ — pilih versi unduhan di bawah.';
+  } else if (selectedPlatform !== 'auto') {
+    detectHint.textContent = 'Mode manual: ' + platform + '. Tempel link ' + platform + ' lalu klik Unduh.';
   }
 
   busy = true;
@@ -220,11 +221,7 @@ async function submit() {
   resultBox.innerHTML = '';
 
   try {
-    const r = await fetch(`/api/resolve/${platform}?url=${encodeURIComponent(url)}`);
-    const data = await r.json();
-    if (!r.ok || !data.ok) {
-      throw new Error(data.error || 'Server gagal memproses link.');
-    }
+    const data = await fetchJson(`/api/resolve/${platform}?url=${encodeURIComponent(url)}`);
     renderResult(data, platform, url);
     pushHistory({ url, platform, title: data.title, ts: Date.now() });
   } catch (err) {
@@ -234,6 +231,36 @@ async function submit() {
     busy = false;
     goBtn.disabled = false;
   }
+}
+
+// Ambil JSON dengan retry: kegagalan gateway/timeout diulang 1x,
+// respons non-JSON (mis. halaman error) diterjemahkan jadi pesan jelas.
+async function fetchJson(url, tries = 2) {
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(url);
+      const text = await r.text();
+      let data = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error('Server menjawab tidak standar (HTTP ' + r.status + '). Coba lagi sebentar ya.');
+      }
+      if (!r.ok || !data.ok) {
+        const e = new Error((data && data.error) || 'Server gagal memproses link.');
+        e.status = r.status;
+        throw e;
+      }
+      return data;
+    } catch (err) {
+      lastErr = err;
+      const retryable = !err.status || err.status >= 500;
+      if (i < tries - 1 && retryable) await new Promise((r2) => setTimeout(r2, 1200));
+      else throw err;
+    }
+  }
+  throw lastErr || new Error('Gagal menghubungi server.');
 }
 
 /* ---------- render hasil ---------- */
@@ -303,3 +330,52 @@ function escapeHtml(s) {
 
 /* ---------- init ---------- */
 renderHistory();
+
+/* ---------- update otomatis ---------- */
+// Deploy baru mengubah /api/version → tampilkan pemberitahuan lalu muat ulang halaman.
+// PWA tanpa service worker tetap terbaharui karena JS/CSS memakai no-cache (revalidate).
+(function autoUpdate() {
+  const KEY = 'downloader_version';
+  let current = null;
+  try {
+    current = localStorage.getItem(KEY);
+  } catch {
+    /* abaikan */
+  }
+
+  async function check() {
+    try {
+      const r = await fetch('/api/version', { cache: 'no-store' });
+      if (!r.ok) return;
+      const data = await r.json();
+      if (!data.version) return;
+      if (current === null) {
+        // pembanding awal: simpan tanpa memuat ulang
+        current = data.version;
+        try {
+          localStorage.setItem(KEY, current);
+        } catch {
+          /* abaikan */
+        }
+        return;
+      }
+      if (data.version !== current) {
+        try {
+          localStorage.setItem(KEY, data.version);
+        } catch {
+          /* abaikan */
+        }
+        toastMsg('Versi baru tersedia — memperbarui aplikasi…', false);
+        setTimeout(() => location.reload(), 1600);
+      }
+    } catch {
+      /* offline: coba lagi di interval berikutnya */
+    }
+  }
+
+  check();
+  setInterval(check, 60000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) check();
+  });
+})();

@@ -1,11 +1,12 @@
 {
-  "name": "sosgrab",
+  "name": "downloader",
   "version": "1.0.0",
-  "description": "SosGrab — Downloader video TikTok, YouTube & Facebook",
+  "description": "DOWNLOADER — unduh video & foto TikTok, YouTube, Facebook, Instagram, Threads",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "license": "MIT",
   "dependencies": {

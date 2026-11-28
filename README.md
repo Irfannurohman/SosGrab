@@ -8,6 +8,7 @@ Downloader video & foto **TikTok**, **YouTube**, **Facebook**, **Instagram**, da
 - ✅ **YouTube** — unduh video (via server pintu masuk publik / yt-dlp) + audio m4a
 - ✅ **Facebook** — video publik HD/SD (termasuk link `fb.watch`, reels, watch, share) + audio MP3 best-effort & foto via og:image
 - ✅ **Instagram** — reels & video post publik (+ audio MP3 best-effort), post foto via endpoint media publik
+- ✅ **Update otomatis** — saat ada deploy baru, halaman yang terbuka memuat versi terbaru sendiri
 - ✅ **Threads** — post foto (og:image) & video (video_versions) publik; audio menyatu di file video
 - ✅ Deteksi platform otomatis dari link
 - ✅ Riwayat link di browser (localStorage, bisa dihapus)

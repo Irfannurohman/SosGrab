@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="DOWNLOADER">
+  <!--
+    Logo DOWNLOADER — sumber vektor.
+    Huruf "D" dengan panah unduh diukir di dalamnya, di atas ubin squircle tinta.
+    Penyesuaian ukuran di bawah 24px: lihat favicon-16.svg (varian ringkas).
+  -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e2b28"/>
+      <stop offset="1" stop-color="#121110"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".1"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ece8e1"/>
+    </linearGradient>
+    <!-- panah unduh: diukir keluar dari huruf D, sudutnya dibulatkan halus -->
+    <mask id="cut">
+      <rect width="100" height="100" fill="#fff"/>
+      <path d="M44.5 33H53.5V46H61L49 67L37 46H44.5Z" fill="#000" stroke="#000" stroke-width="3" stroke-linejoin="round"/>
+    </mask>
+    <clipPath id="squircle">
+      <path d="M0 50C0 10.6 10.6 0 50 0s50 10.6 50 50-10.6 50-50 50S0 89.4 0 50Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect width="100" height="100" fill="url(#tile)"/>
+    <rect width="100" height="100" fill="url(#sheen)"/>
+    <path d="M33 22H46A29 28 0 0 1 46 78H33A8 8 0 0 1 25 70V30A8 8 0 0 1 33 22Z" fill="url(#glyph)" mask="url(#cut)"/>
+    <path d="M0 50C0 10.6 10.6 0 50 0s50 10.6 50 50-10.6 50-50 50S0 89.4 0 50Z" fill="none" stroke="#ffffff" stroke-opacity=".14" stroke-width="2.4"/>
+  </g>
+</svg>

@@ -1,6 +1,7 @@
 'use strict';
 
 const { fetchWithTimeout, absUrl, isHttp } = require('./util');
+const budget = require('./budget');
 const cobalt = require('./cobalt');
 
 const meta = {
@@ -11,7 +12,8 @@ const meta = {
 function isTikTokUrl(url) {
   try {
     const h = new URL(url).hostname.toLowerCase();
-    return h.endsWith('tiktok.com') || h.endsWith('douyin.com');
+    const ends = (d) => h === d || h.endsWith('.' + d);
+    return ends('tiktok.com') || ends('douyin.com');
   } catch {
     return false;
   }
@@ -28,11 +30,21 @@ function mapTikwmError(msg) {
   return 'Gagal memproses link TikTok (' + (msg || 'unknown') + '). Coba lagi beberapa saat.';
 }
 
-/* ---------- Sumber 1: API tikwm (dengan retry) ---------- */
+/**
+ * Ulangi percobaan hanya bila kegagalannya cepat (mis. 502/rate-limit langsung).
+ * Yang menggantung sampai timeout tidak diulang — cukup sekali, lalu fallback.
+ */
+function shouldRetry(err, elapsedMs) {
+  if (err.code === 'BUDGET_EXHAUSTED' || err.code === 'BAD_LINK') return false;
+  return elapsedMs < 5000; // hanya gagal cepat yang diulang; yang lambat/menggantung langsung fallback
+}
+
+/* ---------- Sumber 1: API tikwm (retry untuk gagal cepat) ---------- */
 
 async function viaTikwm(url) {
   let lastErr = null;
   for (let i = 0; i < 3; i++) {
+    const started = Date.now();
     try {
       const body = new URLSearchParams({ url, hd: '1' }).toString();
       const r = await fetchWithTimeout(
@@ -42,19 +54,22 @@ async function viaTikwm(url) {
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body,
         },
-        30000
+        10000
       );
-      if (!r.ok) {
-        lastErr = new Error('HTTP ' + r.status);
-      } else {
+      if (!r.ok) lastErr = new Error('HTTP ' + r.status);
+      else {
         const json = await r.json();
         if (json && json.code === 0 && json.data) return json.data;
-        lastErr = new Error(mapTikwmError(json && json.msg));
+        const e = new Error(mapTikwmError(json && json.msg));
+        if (e.message.includes('tidak dikenali')) e.code = 'BAD_LINK';
+        lastErr = e;
       }
     } catch (err) {
       lastErr = err;
     }
-    if (i < 2) await new Promise((res) => setTimeout(res, 1200 * (i + 1)));
+    const elapsed = Date.now() - started;
+    if (!shouldRetry(lastErr, elapsed)) break;
+    if (i < 2) await new Promise((res) => setTimeout(res, 800));
   }
   throw lastErr || new Error('tikwm gagal');
 }
@@ -104,7 +119,7 @@ function buildTikwmResult(d) {
   };
 }
 
-/* ---------- Sumber 2: fallback cobalt ---------- */
+/* ---------- Sumber 2: fallback cobalt (server cadangan) ---------- */
 
 async function buildCobaltResult(res, url) {
   const many = res.items.length > 1;
@@ -123,10 +138,6 @@ async function buildCobaltResult(res, url) {
   } catch {
     /* audio opsional */
   }
-  return finishCobalt(downloads, many, res);
-}
-
-function finishCobalt(downloads, many, res) {
   return {
     ok: true,
     kind: downloads.some((d) => d.ext === 'mp4') && !many ? 'video' : 'photo',
@@ -146,24 +157,27 @@ async function resolve(url) {
   if (!isHttp(url)) throw new Error('URL tidak valid.');
   if (!isTikTokUrl(url)) throw new Error('Ini bukan link TikTok. Pilih platform yang benar.');
 
-  // 1) tikwm dengan retry
-  try {
-    const d = await viaTikwm(url);
-    return buildTikwmResult(d);
-  } catch (err) {
-    if (String(err.message).includes('tidak dikenali')) throw err; // salah link, jangan diulang
-    /* lanjut ke fallback cobalt */
-  }
+  return budget.run(45000, async () => {
+    // 1) tikwm dengan retry terbatas
+    try {
+      const d = await viaTikwm(url);
+      return buildTikwmResult(d);
+    } catch (err) {
+      if (err.code === 'BAD_LINK') throw err; // salah link, jangan diulang
+      if (err.code === 'BUDGET_EXHAUSTED') throw err;
+      /* lanjut ke fallback cobalt */
+    }
 
-  // 2) fallback cobalt
-  try {
-    const res = await cobalt.pickDownloads(url);
-    return await buildCobaltResult(res, url);
-  } catch {
-    throw new Error(
-      'Server TikTok sedang sibuk (utama & cadangan). Ini biasanya sementara — tunggu 1-2 menit lalu coba lagi.'
-    );
-  }
+    // 2) fallback cobalt (pool sehat menangani TikTok + audio)
+    try {
+      const res = await cobalt.pickDownloads(url);
+      return await buildCobaltResult(res, url);
+    } catch {
+      throw new Error(
+        'Server TikTok sedang sibuk (utama & cadangan). Ini biasanya sementara — tunggu 1-2 menit lalu coba lagi.'
+      );
+    }
+  });
 }
 
-module.exports = { meta, isTikTokUrl, resolve };
+module.exports = { meta, isTikTokUrl, resolve, shouldRetry };

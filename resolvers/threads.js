@@ -1,6 +1,7 @@
 'use strict';
 
 const { fetchWithTimeout, decodeEscaped, isHttp } = require('./util');
+const budget = require('./budget');
 const jina = require('./jina');
 
 const meta = {
@@ -15,7 +16,8 @@ const CRAWLER_UA = 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhi
 function isThreadsUrl(url) {
   try {
     const h = new URL(url).hostname.toLowerCase();
-    return h === 'threads.net' || h.endsWith('threads.net') || h === 'threads.com' || h.endsWith('threads.com');
+    const ends = (d) => h === d || h.endsWith('.' + d);
+    return ends('threads.net') || ends('threads.com');
   } catch {
     return false;
   }
@@ -31,7 +33,7 @@ async function fetchPage(url, ua) {
   const r = await fetchWithTimeout(
     url,
     { headers: { 'User-Agent': ua, 'Accept-Language': 'en-US,en;q=0.9' }, redirect: 'follow' },
-    30000
+    8000
   );
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.text();
@@ -90,62 +92,64 @@ async function resolve(url) {
     { url: base, ua: BROWSER_UA },
   ];
 
-  let found = null;
-  for (const a of attempts) {
-    try {
-      const html = await fetchPage(a.url, a.ua);
-      const data = extractFromHtml(html);
-      if (data.video || data.image) {
-        found = data;
-        break;
+  return budget.run(45000, async () => {
+    let found = null;
+    for (const a of attempts) {
+      try {
+        const html = await fetchPage(a.url, a.ua);
+        const data = extractFromHtml(html);
+        if (data.video || data.image) {
+          found = data;
+          break;
+        }
+      } catch {
+        /* percobaan berikutnya */
       }
-    } catch {
-      /* percobaan berikutnya */
     }
-  }
 
-  // Video tidak ditemukan di HTML → coba r.jina.ai (me-render halaman, memuat URL .mp4)
-  if (!found || !found.video) {
-    const j = await jina.fetchJinaMedia(url, shortcode, { attempts: 2, timeoutMs: 25000 });
-    if (j && j.video) {
-      found = {
-        video: j.video,
-        image: (found && found.image) || j.image || '',
-        title: (found && found.title) || '',
-      };
+    // Video tidak ditemukan di HTML → coba r.jina.ai (me-render halaman, memuat URL .mp4)
+    if (!found || !found.video) {
+      const j = await jina.fetchJinaMedia(url, shortcode, { attempts: 2, timeoutMs: 20000 });
+      if (j && j.video) {
+        found = {
+          video: j.video,
+          image: (found && found.image) || j.image || '',
+          title: (found && found.title) || '',
+        };
+      }
     }
-  }
 
-  if (!found || (!found.video && !found.image)) {
-    throw new Error(
-      'Post Threads tidak berhasil dibaca. Pastikan post PUBLIK dan link benar (@user/post/…). Coba lagi beberapa saat bila server sedang sibuk.'
-    );
-  }
+    if (!found || (!found.video && !found.image)) {
+      throw new Error(
+        'Post Threads tidak berhasil dibaca. Pastikan post PUBLIK dan link benar (@user/post/…). Coba lagi beberapa saat bila server sedang sibuk.'
+      );
+    }
 
-  const handleMatch = path.match(/@([\w.]+)/);
-  const downloads = [];
-  if (found.video) {
-    downloads.push({ label: 'Video (kualitas sumber)', quality: 'MP4', ext: 'mp4', url: found.video });
-  }
-  if (found.image) {
-    downloads.push({
-      label: found.video ? 'Thumbnail (JPG)' : 'Foto (kualitas asli)',
-      quality: 'JPG',
-      ext: 'jpg',
-      url: found.image,
-    });
-  }
+    const handleMatch = path.match(/@([\w.]+)/);
+    const downloads = [];
+    if (found.video) {
+      downloads.push({ label: 'Video (kualitas sumber)', quality: 'MP4', ext: 'mp4', url: found.video });
+    }
+    if (found.image) {
+      downloads.push({
+        label: found.video ? 'Thumbnail (JPG)' : 'Foto (kualitas asli)',
+        quality: 'JPG',
+        ext: 'jpg',
+        url: found.image,
+      });
+    }
 
-  return {
-    kind: found.video ? 'video' : 'photo',
-    title: found.title || 'Post Threads',
-    thumbnail: found.image || '',
-    duration: 0,
-    author: { name: handleMatch ? '@' + handleMatch[1] : '', handle: handleMatch ? '@' + handleMatch[1] : '', avatar: '' },
-    stats: {},
-    downloads,
-    source: 'halaman Threads',
-  };
+    return {
+      kind: found.video ? 'video' : 'photo',
+      title: found.title || 'Post Threads',
+      thumbnail: found.image || '',
+      duration: 0,
+      author: { name: handleMatch ? '@' + handleMatch[1] : '', handle: handleMatch ? '@' + handleMatch[1] : '', avatar: '' },
+      stats: {},
+      downloads,
+      source: 'halaman Threads',
+    };
+  });
 }
 
 module.exports = { meta, isThreadsUrl, resolve };
