@@ -114,6 +114,8 @@ async function resolve(url) {
     throw new Error('Format link Instagram tidak dikenali. Gunakan link post (/p/) atau reels (/reel/).');
   }
 
+  const isReel = /instagram\.com\/reels?\//i.test(url);
+
   return budget.run(45000, async () => {
     const info = {};
     const oe = await oembed(url);
@@ -122,9 +124,9 @@ async function resolve(url) {
       info.author = oe.author;
     }
 
-    // 2) Endpoint media publik
+    // 2) Endpoint media publik. Untuk reels, gambar = poster video → diabaikan (cari video sungguhan).
     const media = await viaMediaEndpoint(shortcode);
-    if (media) {
+    if (media && !(isReel && media.type === 'photo')) {
       const isPhoto = media.type === 'photo';
       return build(
         isPhoto ? 'photo' : 'video',
@@ -141,14 +143,16 @@ async function resolve(url) {
       );
     }
 
-    // 3) Render halaman
-    const j = await jina.fetchJinaMedia(url, shortcode, { attempts: 2, timeoutMs: 20000 });
+    // 3) Render halaman (3 percobaan, render baru tanpa cache — video sering lazy-load)
+    const j = await jina.fetchJinaMedia(url, shortcode, { attempts: 3, timeoutMs: 15000 });
     if (j && j.video) {
       const downloads = [{ label: 'Video (kualitas sumber)', quality: 'MP4', ext: 'mp4', url: j.video }];
       if (j.image) downloads.push({ label: 'Thumbnail (JPG)', quality: 'JPG', ext: 'jpg', url: j.image });
       return build('video', downloads, { ...info, title: info.title || j.title || '' }, 'render jina');
     }
-    if (j && j.image) {
+
+    // Foto post /p/: gambar pratinjau sah sebagai hasil foto
+    if (j && j.image && !isReel) {
       return build(
         'photo',
         [{ label: 'Foto (resolusi menengah)', quality: 'JPG', ext: 'jpg', url: j.image }],
@@ -169,6 +173,13 @@ async function resolve(url) {
       return build(downloads.some((d) => d.ext === 'mp4') ? 'video' : 'photo', downloads, info, res.source);
     } catch (err) {
       if (err.code === 'BUDGET_EXHAUSTED') throw err;
+      // Reels = video. Bila video tak didapat, jangan sajikan thumbnail sebagai "foto".
+      if (isReel) {
+        throw new Error(
+          'Video reels tidak bisa diambil saat ini — Instagram membatasi server cloud. ' +
+            'Coba lagi 1-2 menit (biasanya berhasil); audio ikut dalam file video.'
+        );
+      }
       throw new Error(
         'Post Instagram tidak berhasil diunduh (' + err.message + '). ' +
           'Pastikan post PUBLIK — story dan akun private tidak didukung.'

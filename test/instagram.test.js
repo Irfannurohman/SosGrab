@@ -43,3 +43,37 @@ test('trimCaption: baris pertama yang berisi, spasi dirapikan, maksimal 120 kara
   assert.equal(ig.trimCaption(null), '');
   assert.equal(ig.trimCaption('\n  \n'), '');
 });
+
+test('resolve: reels tanpa video → error jujur, bukan thumbnail dikira foto', async () => {
+  // semua sumber gagal / hanya og:image → jangan hambahkan ke pengguna sebagai "foto"
+  process.env.JINA_API_KEY = '';
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push(String(url));
+    const u = String(url);
+    if (u.includes('/api/')) return realFetch(url, opts);
+    if (u.startsWith('https://www.instagram.com/api/v1/oembed')) {
+      return { ok: false, status: 401, json: async () => ({}) };
+    }
+    if (u.startsWith('https://www.instagram.com/reel/') || u.startsWith('https://www.instagram.com/p/')) {
+      // endpoint media: redirect ke halaman login (perilaku nyata sekarang)
+      return { ok: false, status: 302, url: 'https://www.instagram.com/accounts/login/', headers: new Map([['content-type', 'text/html']]), body: { cancel: async () => {} } };
+    }
+    // r.jina.ai: render dapat og:image saja (tanpa video_versions)
+    return {
+      status: 200, ok: true, headers: new Map(),
+      text: async () => '<html><head><title>Reel</title><meta property="og:image" content="https://cdn.example.net/thumb.jpg"></head><body>shell</body></html>',
+    };
+  };
+  try {
+    await assert.rejects(
+      ig.resolve('https://www.instagram.com/reel/DS8bgc1kqml'),
+      /Instagram membatasi server cloud/
+    );
+    assert.equal(calls.some((c) => c.startsWith('https://r.jina.ai/')), true);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.JINA_API_KEY;
+  }
+});

@@ -124,9 +124,26 @@ test('fetchJinaMedia: render kosong diulang sampai dapat media', async () => {
   const fetchImpl = async (url, opts) => {
     calls++;
     assert.equal(opts.headers['x-respond-with'], 'html');
+    assert.equal(opts.headers['x-no-cache'], 'true'); // render baru, bukan cache lama
     return { status: 200, ok: true, headers: new Map(), text: async () => pages.shift() };
   };
   const out = await jina.fetchJinaMedia('https://www.threads.com/@a/post/ABC123xyz', 'ABC123xyz', { attempts: 3, fetchImpl, pauseMs: 1 });
   assert.equal(out.video, 'https://cdn.example.net/v1080.mp4?sig=1%3D');
   assert.equal(calls, 2);
+});
+
+test('fetchJinaMedia: API key dari env ikut sebagai header Authorization', async () => {
+  process.env.JINA_API_KEY = 'kunci-uji';
+  let seen = null;
+  const fetchImpl = async (url, opts) => {
+    seen = opts.headers.Authorization;
+    return { status: 429, ok: false, headers: new Map(), text: async () => '' };
+  };
+  await jina.fetchJinaMedia('https://www.threads.com/@a/post/ABC123xyz', 'ABC123xyz', {
+    attempts: 1,
+    fetchImpl,
+    pause429Ms: 1,
+  });
+  delete process.env.JINA_API_KEY;
+  assert.equal(seen, 'Bearer kunci-uji');
 });

@@ -5,8 +5,9 @@ const budget = require('./budget');
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-// Request keluar dengan batas waktu. Di dalam anggaran request (lihat budget.js)
-// timeout otomatis dipangkas ke sisa anggaran dan request tidak boleh melewatinya.
+// Request keluar dengan batas waktu. Di dalam anggaran request (lihat budget.js):
+// - bila timeout sendiri <= sisa anggaran → batasnya timeout sendiri (AbortError biasa);
+// - bila sisa anggaran lebih ketat → serahkan pada sinyal anggaran (BudgetError deterministik).
 async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
   const left = budget.remaining();
   if (left <= 0) throw new budget.BudgetError();
@@ -15,7 +16,8 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   if (parent) parent.addEventListener('abort', onAbort);
-  const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, left));
+  let timer;
+  if (timeoutMs <= left) timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
       ...options,
@@ -23,7 +25,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
       headers: { 'User-Agent': DEFAULT_UA, ...(options.headers || {}) },
     });
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (parent) parent.removeEventListener('abort', onAbort);
   }
 }

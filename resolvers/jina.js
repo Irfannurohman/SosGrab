@@ -119,10 +119,12 @@ function extractMedia(html, shortcode) {
  */
 async function fetchJinaMedia(pageUrl, shortcode, { attempts = 2, timeoutMs = 25000, pause429Ms = 8000, fetchImpl, pauseMs = 1500 } = {}) {
   const doFetch = fetchImpl || ((u, o, t) => fetchWithTimeout(u, o, t));
+  const headers = { 'x-respond-with': 'html', 'x-no-cache': 'true' };
+  if (process.env.JINA_API_KEY) headers.Authorization = ['Bearer', process.env.JINA_API_KEY].join(' ');
   for (let i = 0; i < attempts; i++) {
     let rateLimited = false;
     try {
-      const r = await doFetch('https://r.jina.ai/' + pageUrl, { headers: { 'x-respond-with': 'html' } }, timeoutMs);
+      const r = await doFetch('https://r.jina.ai/' + pageUrl, { headers }, timeoutMs);
       if (r.status === 429) {
         // batas render per-menit: tunggu sebentar lalu coba lagi dalam anggaran yang sama
         rateLimited = true;
